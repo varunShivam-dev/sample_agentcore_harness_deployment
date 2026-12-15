@@ -1,0 +1,99 @@
+version: 0.2
+
+env:
+  shell: bash
+  variables:
+    PROJECT_NAME: "csdeploy"
+    AGENT_NAME: "MyAgent"
+    AGENT_SOURCE: "samples/05-deploy"
+
+phases:
+
+  install:
+    runtime-versions:
+      python: 3.12
+      nodejs: 20
+
+    commands:
+      - echo "Installing AgentCore deployment tools"
+
+      - python --version
+      - node --version
+      - aws --version
+
+      - pip install uv
+
+      - npm install -g @aws/agentcore@1.0.1 --ignore-scripts
+
+      - npm install -g aws-cdk
+
+      - agentcore --version
+      - cdk --version
+      - uv --version
+
+  pre_build:
+    commands:
+      - echo "Validating AWS environment"
+
+      - aws sts get-caller-identity
+
+      - echo "AWS Region is $AWS_DEFAULT_REGION"
+
+      - test -f "$AGENT_SOURCE/main.py"
+
+      - test -f "$AGENT_SOURCE/requirements.txt"
+
+      - echo "Source validation completed"
+
+  build:
+    commands:
+      - echo "Preparing AgentCore deployment"
+
+      - |
+        set -e
+
+        SOURCE_DIR="$CODEBUILD_SRC_DIR/$AGENT_SOURCE"
+
+        agentcore create \
+          --name "$PROJECT_NAME" \
+          --template empty
+
+        cd "$PROJECT_NAME"
+
+        agentcore add runtime \
+          --name "$AGENT_NAME" \
+          --language python
+
+        APP_DIR="app/$AGENT_NAME"
+
+        cp "$SOURCE_DIR/main.py" "$APP_DIR/"
+
+        cp "$SOURCE_DIR/requirements.txt" "$APP_DIR/"
+
+        if [ -f "$SOURCE_DIR/steering_handlers.py" ]; then
+          cp "$SOURCE_DIR/steering_handlers.py" "$APP_DIR/"
+        fi
+
+        if [ -d "$SOURCE_DIR/skills" ]; then
+          cp -r "$SOURCE_DIR/skills" "$APP_DIR/"
+        fi
+
+        if [ -d "$CODEBUILD_SRC_DIR/samples/shared" ]; then
+          cp -r "$CODEBUILD_SRC_DIR/samples/shared" "$APP_DIR/"
+        fi
+
+        cd "$APP_DIR"
+
+        uv init --bare
+
+        uv add -r requirements.txt
+
+        cd ../..
+
+        echo "Starting AgentCore deployment"
+
+        agentcore deploy --yes
+
+  post_build:
+    commands:
+      - echo "AgentCore deployment build finished"
