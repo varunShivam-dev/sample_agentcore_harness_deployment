@@ -43,6 +43,10 @@ phases:
 
       - test -f "$AGENT_SOURCE/requirements.txt"
 
+      - test -f "$AGENT_SOURCE/steering_handlers.py"
+
+      - test -f "samples/01-agent-loop-tools/customer_service_tools.py"
+
       - echo "Source validation completed"
 
   build:
@@ -66,13 +70,15 @@ phases:
 
         APP_DIR="app/$AGENT_NAME"
 
+        echo "Copying agent source files"
+
         cp "$SOURCE_DIR/main.py" "$APP_DIR/"
 
         cp "$SOURCE_DIR/requirements.txt" "$APP_DIR/"
 
-        if [ -f "$SOURCE_DIR/steering_handlers.py" ]; then
-          cp "$SOURCE_DIR/steering_handlers.py" "$APP_DIR/"
-        fi
+        cp "$CODEBUILD_SRC_DIR/samples/01-agent-loop-tools/customer_service_tools.py" "$APP_DIR/"
+
+        cp "$SOURCE_DIR/steering_handlers.py" "$APP_DIR/"
 
         if [ -d "$SOURCE_DIR/skills" ]; then
           cp -r "$SOURCE_DIR/skills" "$APP_DIR/"
@@ -81,6 +87,12 @@ phases:
         if [ -d "$CODEBUILD_SRC_DIR/samples/shared" ]; then
           cp -r "$CODEBUILD_SRC_DIR/samples/shared" "$APP_DIR/"
         fi
+
+        echo "Verifying copied agent files"
+
+        ls -la "$APP_DIR"
+
+        echo "Installing Python dependencies"
 
         cd "$APP_DIR"
 
