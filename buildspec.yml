@@ -1,3 +1,115 @@
+# version: 0.2
+
+# env:
+#   shell: bash
+#   variables:
+#     PROJECT_NAME: "csdeploy"
+#     AGENT_NAME: "MyAgent"
+#     AGENT_SOURCE: "samples/05-deploy"
+
+# phases:
+
+#   install:
+#     runtime-versions:
+#       python: 3.12
+#       nodejs: 20
+
+#     commands:
+#       - echo "Installing AgentCore deployment tools"
+
+#       - python --version
+#       - node --version
+#       - aws --version
+
+#       - pip install uv
+
+#       - npm install -g @aws/agentcore@1.0.1 --ignore-scripts
+
+#       - npm install -g aws-cdk
+
+#       - agentcore --version
+#       - cdk --version
+#       - uv --version
+
+#   pre_build:
+#     commands:
+#       - echo "Validating AWS environment"
+
+#       - aws sts get-caller-identity
+
+#       - echo "AWS Region is $AWS_DEFAULT_REGION"
+
+#       - test -f "$AGENT_SOURCE/main.py"
+
+#       - test -f "$AGENT_SOURCE/requirements.txt"
+
+#       - test -f "$AGENT_SOURCE/steering_handlers.py"
+
+#       - test -f "samples/01-agent-loop-tools/customer_service_tools.py"
+
+#       - echo "Source validation completed"
+
+#   build:
+#     commands:
+#       - echo "Preparing AgentCore deployment"
+
+#       - |
+#         set -e
+
+#         SOURCE_DIR="$CODEBUILD_SRC_DIR/$AGENT_SOURCE"
+
+#         agentcore create \
+#           --name "$PROJECT_NAME" \
+#           --template empty
+
+#         cd "$PROJECT_NAME"
+
+#         agentcore add runtime \
+#           --name "$AGENT_NAME" \
+#           --language python
+
+#         APP_DIR="app/$AGENT_NAME"
+
+#         echo "Copying agent source files"
+
+#         cp "$SOURCE_DIR/main.py" "$APP_DIR/"
+
+#         cp "$SOURCE_DIR/requirements.txt" "$APP_DIR/"
+
+#         cp "$CODEBUILD_SRC_DIR/samples/01-agent-loop-tools/customer_service_tools.py" "$APP_DIR/"
+
+#         cp "$SOURCE_DIR/steering_handlers.py" "$APP_DIR/"
+
+#         if [ -d "$SOURCE_DIR/skills" ]; then
+#           cp -r "$SOURCE_DIR/skills" "$APP_DIR/"
+#         fi
+
+#         if [ -d "$CODEBUILD_SRC_DIR/samples/shared" ]; then
+#           cp -r "$CODEBUILD_SRC_DIR/samples/shared" "$APP_DIR/"
+#         fi
+
+#         echo "Verifying copied agent files"
+
+#         ls -la "$APP_DIR"
+
+#         echo "Installing Python dependencies"
+
+#         cd "$APP_DIR"
+
+#         uv init --bare
+
+#         uv add -r requirements.txt
+
+#         cd ../..
+
+#         echo "Starting AgentCore deployment"
+
+#         agentcore deploy --yes
+
+#   post_build:
+#     commands:
+#       - echo "AgentCore deployment build finished"
+
 version: 0.2
 
 env:
@@ -6,6 +118,7 @@ env:
     PROJECT_NAME: "csdeploy"
     AGENT_NAME: "MyAgent"
     AGENT_SOURCE: "samples/05-deploy"
+    INFRA_SOURCE: "infra"
 
 phases:
 
@@ -15,7 +128,7 @@ phases:
       nodejs: 20
 
     commands:
-      - echo "Installing AgentCore deployment tools"
+      - echo "Installing deployment tools"
 
       - python --version
       - node --version
@@ -27,11 +140,16 @@ phases:
 
       - npm install -g aws-cdk
 
+      # NEW - CDK Python dependencies
+      - pip install -r infra/requirements.txt
+
       - agentcore --version
       - cdk --version
       - uv --version
 
   pre_build:
+    on-failure: ABORT
+
     commands:
       - echo "Validating AWS environment"
 
@@ -39,18 +157,62 @@ phases:
 
       - echo "AWS Region is $AWS_DEFAULT_REGION"
 
+      # Existing agent source validation
       - test -f "$AGENT_SOURCE/main.py"
-
       - test -f "$AGENT_SOURCE/requirements.txt"
-
       - test -f "$AGENT_SOURCE/steering_handlers.py"
 
-      - test -f "samples/01-agent-loop-tools/customer_service_tools.py"
+      # NEW - Lambda-based tool connector
+      - test -f "$AGENT_SOURCE/customer_service_tools.py"
+
+      # NEW - Lambda source validation
+      - test -f "lambdas/lookup_customer/handler.py"
+      - test -f "lambdas/get_order_history/handler.py"
+      - test -f "lambdas/process_refund/handler.py"
+
+      # NEW - Infrastructure validation
+      - test -f "infra/app.py"
+      - test -f "infra/cdk.json"
 
       - echo "Source validation completed"
 
   build:
+    on-failure: ABORT
+
     commands:
+
+      # ========================================
+      # STEP 1 - LAMBDA INFRASTRUCTURE DEPLOYMENT
+      # ========================================
+
+      - echo "Starting Lambda deployment"
+
+      - |
+        set -e
+
+        cd "$CODEBUILD_SRC_DIR/$INFRA_SOURCE"
+
+        echo "Synthesizing CloudFormation template"
+
+        cdk synth
+
+        echo "Checking infrastructure changes"
+
+        cdk diff
+
+        echo "Deploying Lambda functions"
+
+        cdk deploy CustomerServiceLambdaStack \
+          --require-approval never
+
+        echo "Lambda deployment completed"
+
+        cd "$CODEBUILD_SRC_DIR"
+
+      # ========================================
+      # STEP 2 - AGENTCORE DEPLOYMENT
+      # ========================================
+
       - echo "Preparing AgentCore deployment"
 
       - |
@@ -76,7 +238,8 @@ phases:
 
         cp "$SOURCE_DIR/requirements.txt" "$APP_DIR/"
 
-        cp "$CODEBUILD_SRC_DIR/samples/01-agent-loop-tools/customer_service_tools.py" "$APP_DIR/"
+        # UPDATED - Copy Lambda-based tool connectors
+        cp "$SOURCE_DIR/customer_service_tools.py" "$APP_DIR/"
 
         cp "$SOURCE_DIR/steering_handlers.py" "$APP_DIR/"
 
@@ -108,4 +271,10 @@ phases:
 
   post_build:
     commands:
-      - echo "AgentCore deployment build finished"
+      - |
+        if [ "$CODEBUILD_BUILD_SUCCEEDING" = "1" ]; then
+          echo "Lambda and AgentCore deployment successful"
+        else
+          echo "Deployment failed"
+          exit 1
+        fi
