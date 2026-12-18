@@ -112,6 +112,21 @@
 
 version: 0.2
 
+# ============================================================
+# ENVIRONMENT CONFIGURATION
+# ============================================================
+# Common variables used during deployment.
+#
+# EXECUTION_MODE is configured in AWS CodeBuild:
+#   TEST   -> Run Pytest only
+#   DEPLOY -> Deploy Lambda infrastructure and AgentCore
+#
+# CodePipeline stages:
+#   Stage 1: Source / Integration
+#   Stage 2: Test
+#   Stage 3: Build / Deploy
+# ============================================================
+
 env:
   shell: bash
   variables:
@@ -120,7 +135,23 @@ env:
     AGENT_SOURCE: "samples/05-deploy"
     INFRA_SOURCE: "infra"
 
+
 phases:
+
+  # ==========================================================
+  # PHASE 1: INSTALL
+  # ==========================================================
+  # Purpose:
+  #   Install the tools required for the current execution.
+  #
+  # TEST mode:
+  #   Install Pytest for automated unit testing.
+  #
+  # DEPLOY mode:
+  #   Install uv, AgentCore CLI, AWS CDK and Python dependencies.
+  #
+  # This phase runs separately in both CodeBuild projects.
+  # ==========================================================
 
   install:
     runtime-versions:
@@ -128,185 +159,326 @@ phases:
       nodejs: 20
 
     commands:
-      - echo "Installing deployment tools"
+      - echo "Starting installation phase"
 
-      - python --version
-      - node --version
-      - aws --version
+      - |
+        set -e
 
-      - pip install uv
+        case "${EXECUTION_MODE:-}" in
 
-      - npm install -g @aws/agentcore@1.0.1 --ignore-scripts
+          TEST)
+            echo "TEST MODE: Installing Pytest"
 
-      - npm install -g aws-cdk
+            python --version
 
-      # CDK Python dependencies
-      - pip install -r infra/requirements.txt
+            python -m pip install pytest
 
-      # NEW - Install Pytest
-      - echo "Installing Pytest"
-      - pip install pytest
+            python -m pytest --version
+            ;;
 
-      - agentcore --version
-      - cdk --version
-      - uv --version
-      - pytest --version
+          DEPLOY)
+            echo "DEPLOY MODE: Installing deployment tools"
 
+            python --version
+            node --version
+            aws --version
+
+            pip install uv
+
+            npm install -g @aws/agentcore@1.0.1 --ignore-scripts
+
+            npm install -g aws-cdk
+
+            pip install -r infra/requirements.txt
+
+            agentcore --version
+            cdk --version
+            uv --version
+            ;;
+
+          *)
+            echo "ERROR: EXECUTION_MODE must be TEST or DEPLOY"
+            exit 1
+            ;;
+
+        esac
+
+
+  # ==========================================================
+  # PHASE 2: PRE_BUILD
+  # ==========================================================
+  # Purpose:
+  #   Validate the source files and environment before execution.
+  #
+  # TEST mode:
+  #   Verify Pytest files and Lambda handlers exist.
+  #
+  # DEPLOY mode:
+  #   Verify AWS credentials, agent source files,
+  #   Lambda handlers and CDK infrastructure files.
+  #
+  # If validation fails, CodeBuild stops.
+  # ==========================================================
 
   pre_build:
     on-failure: ABORT
 
     commands:
-      - echo "Validating AWS environment"
+      - echo "Starting pre-build validation"
 
-      - aws sts get-caller-identity
+      - |
+        set -e
 
-      - echo "AWS Region is $AWS_DEFAULT_REGION"
+        case "${EXECUTION_MODE:-}" in
 
-      # Existing agent source validation
-      - test -f "$AGENT_SOURCE/main.py"
-      - test -f "$AGENT_SOURCE/requirements.txt"
-      - test -f "$AGENT_SOURCE/steering_handlers.py"
+          TEST)
+            echo "Validating test files"
 
-      # Lambda-based tool connector
-      - test -f "$AGENT_SOURCE/customer_service_tools.py"
+            test -f "tests/test_lookup_customer.py"
+            test -f "tests/test_get_order_history.py"
+            test -f "tests/test_process_refund.py"
 
-      # Lambda source validation
-      - test -f "lambdas/lookup_customer/handler.py"
-      - test -f "lambdas/get_order_history/handler.py"
-      - test -f "lambdas/process_refund/handler.py"
+            test -f "lambdas/lookup_customer/handler.py"
+            test -f "lambdas/get_order_history/handler.py"
+            test -f "lambdas/process_refund/handler.py"
 
-      # Infrastructure validation
-      - test -f "infra/app.py"
-      - test -f "infra/cdk.json"
+            echo "Test source validation completed"
+            ;;
 
-      # NEW - Pytest validation
-      - echo "Validating Pytest files"
+          DEPLOY)
+            echo "Validating AWS environment"
 
-      - test -f "tests/test_lookup_customer.py"
-      - test -f "tests/test_get_order_history.py"
-      - test -f "tests/test_process_refund.py"
+            aws sts get-caller-identity
 
-      - echo "Source validation completed"
+            echo "AWS Region is $AWS_DEFAULT_REGION"
 
+            test -f "$AGENT_SOURCE/main.py"
+            test -f "$AGENT_SOURCE/requirements.txt"
+            test -f "$AGENT_SOURCE/steering_handlers.py"
+            test -f "$AGENT_SOURCE/customer_service_tools.py"
+
+            test -f "lambdas/lookup_customer/handler.py"
+            test -f "lambdas/get_order_history/handler.py"
+            test -f "lambdas/process_refund/handler.py"
+
+            test -f "infra/app.py"
+            test -f "infra/cdk.json"
+
+            echo "Deployment source validation completed"
+            ;;
+
+          *)
+            echo "ERROR: Invalid execution mode"
+            exit 1
+            ;;
+
+        esac
+
+
+  # ==========================================================
+  # PHASE 3: BUILD
+  # ==========================================================
+  # Purpose:
+  #   Execute either testing or deployment.
+  #
+  # CodePipeline Stage 2 - TEST:
+  #   Runs Pytest unit tests.
+  #   No Lambda or AgentCore deployment occurs.
+  #
+  # CodePipeline Stage 3 - BUILD / DEPLOY:
+  #   Step 1: Deploy Lambda infrastructure using AWS CDK.
+  #   Step 2: Deploy the customer service agent using AgentCore.
+  #
+  # If the Test stage fails, CodePipeline will not start
+  # the Build / Deploy stage.
+  # ==========================================================
 
   build:
     on-failure: ABORT
 
     commands:
-
-      # ========================================
-      # STEP 0 - PYTEST UNIT TESTING
-      # ========================================
-
-      - echo "Starting automated unit tests"
+      - echo "Starting build phase"
 
       - |
         set -e
 
-        cd "$CODEBUILD_SRC_DIR"
+        if [ "$EXECUTION_MODE" = "TEST" ]; then
 
-        echo "Running Lambda unit tests"
+          # ==================================================
+          # CODEPIPELINE STAGE 2: PYTEST
+          # ==================================================
+          # Run automated unit tests for the three Lambda
+          # functions before allowing infrastructure deployment.
+          # ==================================================
 
-        python -m pytest tests/ -v
+          echo "Running automated Lambda unit tests"
 
-        echo "All Pytest tests passed successfully"
+          cd "$CODEBUILD_SRC_DIR"
 
-      # ========================================
-      # STEP 1 - LAMBDA INFRASTRUCTURE DEPLOYMENT
-      # ========================================
+          python -m pytest tests/ -v
 
-      - echo "Starting Lambda deployment"
+          echo "All unit tests passed"
 
-      - |
-        set -e
 
-        cd "$CODEBUILD_SRC_DIR/$INFRA_SOURCE"
+        elif [ "$EXECUTION_MODE" = "DEPLOY" ]; then
 
-        echo "Synthesizing CloudFormation template"
+          # ==================================================
+          # CODEPIPELINE STAGE 3: BUILD / DEPLOY
+          # ==================================================
+          # Deploy Lambda infrastructure first.
+          # Then deploy the AgentCore customer service agent.
+          # ==================================================
 
-        cdk synth
 
-        echo "Checking infrastructure changes"
+          # --------------------------------------------------
+          # STEP 1: LAMBDA INFRASTRUCTURE DEPLOYMENT
+          # --------------------------------------------------
+          # AWS CDK synthesizes Python infrastructure code
+          # into CloudFormation templates.
+          #
+          # CloudFormation creates or updates the three
+          # Lambda functions and their execution roles.
+          # --------------------------------------------------
 
-        cdk diff
+          echo "Starting Lambda infrastructure deployment"
 
-        echo "Deploying Lambda functions"
+          cd "$CODEBUILD_SRC_DIR/$INFRA_SOURCE"
 
-        cdk deploy CustomerServiceLambdaStack \
-          --require-approval never
+          echo "Synthesizing CloudFormation template"
 
-        echo "Lambda deployment completed"
+          cdk synth
 
-        cd "$CODEBUILD_SRC_DIR"
+          echo "Checking infrastructure changes"
 
-      # ========================================
-      # STEP 2 - AGENTCORE DEPLOYMENT
-      # ========================================
+          cdk diff
 
-      - echo "Preparing AgentCore deployment"
+          echo "Deploying Lambda functions"
 
-      - |
-        set -e
+          cdk deploy CustomerServiceLambdaStack \
+            --require-approval never
 
-        SOURCE_DIR="$CODEBUILD_SRC_DIR/$AGENT_SOURCE"
+          echo "Lambda deployment completed"
 
-        agentcore create \
-          --name "$PROJECT_NAME" \
-          --template empty
+          cd "$CODEBUILD_SRC_DIR"
 
-        cd "$PROJECT_NAME"
 
-        agentcore add runtime \
-          --name "$AGENT_NAME" \
-          --language python
+          # --------------------------------------------------
+          # STEP 2: AGENTCORE DEPLOYMENT
+          # --------------------------------------------------
+          # Create the AgentCore project structure.
+          # Configure the Python runtime.
+          # Copy the agent source files.
+          # Install Python dependencies.
+          # Deploy the agent to Amazon Bedrock AgentCore.
+          # --------------------------------------------------
 
-        APP_DIR="app/$AGENT_NAME"
+          echo "Preparing AgentCore deployment"
 
-        echo "Copying agent source files"
+          SOURCE_DIR="$CODEBUILD_SRC_DIR/$AGENT_SOURCE"
 
-        cp "$SOURCE_DIR/main.py" "$APP_DIR/"
+          agentcore create \
+            --name "$PROJECT_NAME" \
+            --template empty
 
-        cp "$SOURCE_DIR/requirements.txt" "$APP_DIR/"
+          cd "$PROJECT_NAME"
 
-        # Copy Lambda-based tool connectors
-        cp "$SOURCE_DIR/customer_service_tools.py" "$APP_DIR/"
+          agentcore add runtime \
+            --name "$AGENT_NAME" \
+            --language python
 
-        cp "$SOURCE_DIR/steering_handlers.py" "$APP_DIR/"
+          APP_DIR="app/$AGENT_NAME"
 
-        if [ -d "$SOURCE_DIR/skills" ]; then
-          cp -r "$SOURCE_DIR/skills" "$APP_DIR/"
+
+          # --------------------------------------------------
+          # STEP 2.1: COPY AGENT SOURCE FILES
+          # --------------------------------------------------
+
+          echo "Copying agent source files"
+
+          cp "$SOURCE_DIR/main.py" "$APP_DIR/"
+
+          cp "$SOURCE_DIR/requirements.txt" "$APP_DIR/"
+
+          cp "$SOURCE_DIR/customer_service_tools.py" "$APP_DIR/"
+
+          cp "$SOURCE_DIR/steering_handlers.py" "$APP_DIR/"
+
+
+          # --------------------------------------------------
+          # STEP 2.2: COPY OPTIONAL DEPENDENCIES
+          # --------------------------------------------------
+
+          if [ -d "$SOURCE_DIR/skills" ]; then
+            cp -r "$SOURCE_DIR/skills" "$APP_DIR/"
+          fi
+
+          if [ -d "$CODEBUILD_SRC_DIR/samples/shared" ]; then
+            cp -r "$CODEBUILD_SRC_DIR/samples/shared" "$APP_DIR/"
+          fi
+
+
+          # --------------------------------------------------
+          # STEP 2.3: VERIFY COPIED FILES
+          # --------------------------------------------------
+
+          echo "Verifying copied agent files"
+
+          ls -la "$APP_DIR"
+
+
+          # --------------------------------------------------
+          # STEP 2.4: INSTALL AGENT DEPENDENCIES
+          # --------------------------------------------------
+
+          echo "Installing Python dependencies"
+
+          cd "$APP_DIR"
+
+          uv init --bare
+
+          uv add -r requirements.txt
+
+          cd ../..
+
+
+          # --------------------------------------------------
+          # STEP 2.5: DEPLOY AGENTCORE RUNTIME
+          # --------------------------------------------------
+
+          echo "Starting AgentCore deployment"
+
+          agentcore deploy --yes
+
+          echo "AgentCore deployment completed"
+
+
+        else
+
+          echo "ERROR: Invalid EXECUTION_MODE"
+          exit 1
+
         fi
 
-        if [ -d "$CODEBUILD_SRC_DIR/samples/shared" ]; then
-          cp -r "$CODEBUILD_SRC_DIR/samples/shared" "$APP_DIR/"
-        fi
 
-        echo "Verifying copied agent files"
-
-        ls -la "$APP_DIR"
-
-        echo "Installing Python dependencies"
-
-        cd "$APP_DIR"
-
-        uv init --bare
-
-        uv add -r requirements.txt
-
-        cd ../..
-
-        echo "Starting AgentCore deployment"
-
-        agentcore deploy --yes
-
+  # ==========================================================
+  # PHASE 4: POST_BUILD
+  # ==========================================================
+  # Purpose:
+  #   Report the execution result.
+  #
+  # TEST mode:
+  #   Report whether unit testing succeeded.
+  #
+  # DEPLOY mode:
+  #   Report whether Lambda and AgentCore deployment succeeded.
+  # ==========================================================
 
   post_build:
     commands:
       - |
         if [ "$CODEBUILD_BUILD_SUCCEEDING" = "1" ]; then
-          echo "Pytest, Lambda and AgentCore deployment successful"
+          echo "$EXECUTION_MODE stage completed successfully"
         else
-          echo "Build or deployment failed"
+          echo "$EXECUTION_MODE stage failed"
           exit 1
         fi
