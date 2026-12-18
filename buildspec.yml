@@ -140,12 +140,18 @@ phases:
 
       - npm install -g aws-cdk
 
-      # NEW - CDK Python dependencies
+      # CDK Python dependencies
       - pip install -r infra/requirements.txt
+
+      # NEW - Install Pytest
+      - echo "Installing Pytest"
+      - pip install pytest
 
       - agentcore --version
       - cdk --version
       - uv --version
+      - pytest --version
+
 
   pre_build:
     on-failure: ABORT
@@ -162,24 +168,49 @@ phases:
       - test -f "$AGENT_SOURCE/requirements.txt"
       - test -f "$AGENT_SOURCE/steering_handlers.py"
 
-      # NEW - Lambda-based tool connector
+      # Lambda-based tool connector
       - test -f "$AGENT_SOURCE/customer_service_tools.py"
 
-      # NEW - Lambda source validation
+      # Lambda source validation
       - test -f "lambdas/lookup_customer/handler.py"
       - test -f "lambdas/get_order_history/handler.py"
       - test -f "lambdas/process_refund/handler.py"
 
-      # NEW - Infrastructure validation
+      # Infrastructure validation
       - test -f "infra/app.py"
       - test -f "infra/cdk.json"
 
+      # NEW - Pytest validation
+      - echo "Validating Pytest files"
+
+      - test -f "tests/test_lookup_customer.py"
+      - test -f "tests/test_get_order_history.py"
+      - test -f "tests/test_process_refund.py"
+
       - echo "Source validation completed"
+
 
   build:
     on-failure: ABORT
 
     commands:
+
+      # ========================================
+      # STEP 0 - PYTEST UNIT TESTING
+      # ========================================
+
+      - echo "Starting automated unit tests"
+
+      - |
+        set -e
+
+        cd "$CODEBUILD_SRC_DIR"
+
+        echo "Running Lambda unit tests"
+
+        python -m pytest tests/ -v
+
+        echo "All Pytest tests passed successfully"
 
       # ========================================
       # STEP 1 - LAMBDA INFRASTRUCTURE DEPLOYMENT
@@ -238,7 +269,7 @@ phases:
 
         cp "$SOURCE_DIR/requirements.txt" "$APP_DIR/"
 
-        # UPDATED - Copy Lambda-based tool connectors
+        # Copy Lambda-based tool connectors
         cp "$SOURCE_DIR/customer_service_tools.py" "$APP_DIR/"
 
         cp "$SOURCE_DIR/steering_handlers.py" "$APP_DIR/"
@@ -269,12 +300,13 @@ phases:
 
         agentcore deploy --yes
 
+
   post_build:
     commands:
       - |
         if [ "$CODEBUILD_BUILD_SUCCEEDING" = "1" ]; then
-          echo "Lambda and AgentCore deployment successful"
+          echo "Pytest, Lambda and AgentCore deployment successful"
         else
-          echo "Deployment failed"
+          echo "Build or deployment failed"
           exit 1
         fi
